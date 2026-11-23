@@ -1,6 +1,6 @@
 # spacetimer
 
-Chunk and shard recommendations for Zarr, based on how people will read your data: time series, maps, a mix of both, or web tiles. It reads only metadata and returns an `encoding` dict for `to_zarr`.
+Don't want to think about your Zarr chunking scheme? `spacetimer` gives you _geospatial-focused_ chunk and shard recommendations for Zarr (or Icechunk) stores, based on how people will read your data: time series, maps, a mix of both, or web tiles. It reads only metadata and returns an `encoding` dict for `to_zarr`.
 
 ## Install
 
@@ -14,7 +14,9 @@ Or with pip: `pip install spacetimer`.
 
 ```python
 import spacetimer
+import xarray as xr
 
+ds = xr.open_zarr("in.zarr")
 encoding = spacetimer.recommend(ds, "time")  # or "space", "balanced", "web"
 spacetimer.report(ds, encoding)  # chunks read per map and per time series
 ds.to_zarr("out.zarr", encoding=encoding)
