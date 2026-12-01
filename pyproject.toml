@@ -12,7 +12,7 @@ requires-python = ">=3.12"
 dependencies = [
     "numpy",
     "xarray>=2025.9.0",
-    "zarr>=3.2.1",
+    "zarr>=3.3",
 ]
 
 [project.urls]
@@ -28,8 +28,11 @@ build-backend = "uv_build"
 bench = [
     "coiled>=1.135.6",
     "obstore>=0.12.1",
+    "zarrs>=0.2.3",
 ]
 dev = [
+    # coiled run installs only dev, so bench rides along
+    { include-group = "bench" },
     "dask>=2025.1.0",
     "hypothesis>=6.150.0",
     "icechunk>=1.1.19",

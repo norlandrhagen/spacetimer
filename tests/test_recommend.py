@@ -93,11 +93,12 @@ def test_layout_invariants(spec, use_case, cps, raw, ratio):
 def test_era5_time_lands_in_dynamical_band():
     enc = recommend(data=[ERA5], use_case=UseCase.TIME)
     assert enc["t2m"]["chunks"] == (4480, 32, 32)
-    assert enc["t2m"]["shards"] == (4480, 256, 256)
+    assert enc["t2m"]["shards"] == (4480, 128, 128)
     r = report([ERA5], enc)
     c = r.costs["t2m"]
     assert 2.5 <= c.chunk_mib <= 6
-    assert c.shard_mib is not None and 100 <= c.shard_mib <= 600
+    # 4x4 chunks per shard, below dynamical's 100-600 MiB: see PRESETS
+    assert c.shard_mib == pytest.approx(56)
     # the price of fast series: one map reads ~3.5 GiB, one series ~60 MiB
     assert c.slice_chunks == 1035 and c.slice_mib == pytest.approx(1035 * 3.5)
     assert c.series_chunks == 17 and c.series_mib == pytest.approx(17 * 3.5)
@@ -120,7 +121,7 @@ def test_repr_html_cubes() -> None:
     ] + [VarSpec("flat", ("lat", "lon"), (721, 1440), "float32")]
     out = report(specs, recommend(specs, "time"))._repr_html_()
     assert out.count("<svg") == 3  # one collapsible row per variable
-    assert "<td>33.9 GiB</td>" in out and "<td>1 x 8 x 8 = 64</td>" in out
+    assert "<td>33.9 GiB</td>" in out and "<td>1 x 4 x 4 = 16</td>" in out
     # 100,000 chunks along every axis still draws a bounded number of lines
     svg = ElementTree.fromstring(
         cube_svg(("t", "y", "x"), (100_000,) * 3, (1,) * 3, (10,) * 3)
@@ -160,8 +161,78 @@ def test_web_matches_topozarr(shape, dims, chunks, shards):
 
 def test_space_packs_time_into_shards():
     enc = recommend(data=[ERA5], use_case="space")["t2m"]  # plain str works
-    assert enc["chunks"] == (1, 721, 1440)
-    assert enc["shards"] == (282, 721, 1440)
+    assert enc["chunks"] == (4, 721, 1440)  # ~3.2 MiB: time fills what one map leaves
+    assert enc["shards"] == (68, 721, 1440)
+
+
+def test_space_fills_small_maps_with_time():
+    spec = VarSpec("v", ("time", "y", "x"), (15000, 200, 300), "f4")
+    enc = recommend([spec], "space")["v"]
+    assert enc["chunks"] == (76, 200, 300)
+    c = report([spec], {"v": enc}).costs["v"]
+    assert c.slice_chunks == 1 and 2.5 <= c.chunk_mib <= 3.5
+
+
+GEFS = VarSpec(
+    "t2m",
+    ("init_time", "ensemble_member", "lead_time", "latitude", "longitude"),
+    (2000, 31, 181, 721, 1440),
+    "f4",
+)
+
+
+@pytest.mark.parametrize("use_case", ["time", "space", "balanced"])
+def test_forecast_follows_dynamical(use_case):
+    enc = recommend([GEFS], use_case)["t2m"]
+    chunks, shards = enc["chunks"], enc["shards"]
+    # one init_time per chunk and shard, so a new run never rewrites old shards
+    assert chunks[0] == shards[0] == 1
+    # all members together, except space, where a map holds one member
+    assert chunks[1] == (1 if use_case == "space" else 31)
+    c = report([GEFS], {"t2m": enc}).costs["t2m"]
+    assert c.series_chunks == math.ceil(181 / chunks[2])  # series runs along lead_time
+    assert 2.5 <= c.chunk_mib <= 3.5
+    if use_case == "time":
+        assert chunks[2] >= 32
+
+
+def test_forecast_web_tiles_hold_one_member():
+    assert recommend([GEFS], "web")["t2m"]["chunks"] == (1, 1, 1, 361, 360)
+
+
+def test_ensemble_without_lead_keeps_maps_whole():
+    spec = VarSpec(
+        "tas", ("member_id", "time", "lat", "lon"), (50, 1980, 721, 1440), "f4"
+    )
+    chunks = recommend([spec], "space")["tas"]["chunks"]
+    assert chunks[0] == 1 and chunks[2:] == (721, 1440)
+
+
+def test_forecast_time_dim_override():
+    # time_dim="init_time" opts out of the forecast layout: init_time grows
+    enc = recommend([GEFS], "time", time_dim="init_time")["t2m"]
+    assert enc["chunks"][0] > 1
+
+
+def test_compression_ratio_unknown_name_warns():
+    with pytest.warns(UserWarning, match="T2M"):
+        recommend([ERA5], "time", compression_ratio={"T2M": 0.05})
+    with pytest.warns(UserWarning, match="T2M"):
+        report([ERA5], recommend([ERA5], "time"), compression_ratio={"T2M": 0.05})
+
+
+def test_compression_ratio_per_variable():
+    specs = [VarSpec(n, ERA5.dims, ERA5.shape, ERA5.dtype) for n in ("tp", "t2m")]
+    ratio = {"tp": 0.08}
+    enc = recommend(specs, "time", compression_ratio=ratio)
+    r = report(specs, enc, compression_ratio=ratio)
+    # each lands near 3.5 MiB at its own ratio; t2m falls back to 0.2
+    assert r.costs["tp"].chunk_mib == pytest.approx(3.5, rel=0.1)
+    assert r.costs["t2m"].chunk_mib == pytest.approx(3.5, rel=0.1)
+    assert enc["tp"]["chunks"][0] > enc["t2m"]["chunks"][0]
+    assert "compression_ratio=0.08" in r._repr_html_()
+    with pytest.raises(ValueError, match="compression_ratio"):
+        recommend(specs, "time", compression_ratio={"tp": 0})
 
 
 def test_balanced_sits_between_time_and_space():

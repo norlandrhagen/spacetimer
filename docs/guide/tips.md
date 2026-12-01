@@ -28,9 +28,9 @@ Small chunks used to mean millions of objects, which are slow to list and hard o
 
 ### `"time"`, `"space"`, and `"balanced"`
 
-The sizes follow dynamical.org's [chunk and shard layout tool](https://github.com/dynamical-org/reformatters/blob/main/docs/chunk_shard_layout_tool.md): chunks of about 3.5 MiB compressed (2.5-6 MiB is fine), shards of 100-600 MiB, and square spatial tiles. Their tool assumes data compresses to 20% of its size, and `spacetimer` does the same by default.
+The sizes follow dynamical.org's [chunk and shard layout tool](https://github.com/dynamical-org/reformatters/blob/main/docs/chunk_shard_layout_tool.md): chunks of about 3.5 MiB compressed (2.5-6 MiB is fine) and square spatial tiles. Shards are smaller than their 100-600 MiB: 4 chunks per shard along each spatial dim instead of 8. zarr-python fetches a shard that a read fully covers in one request, so a map read from a few large shards on S3 runs at the speed of a few single downloads. In our benchmark, a map read over 6 shards took 2.4 s and over 15 shards 0.9 s; Icechunk splits large reads and was flat either way. Their tool assumes data compresses to 20% of its size, and `spacetimer` does the same by default.
 
-`"time"` uses the 32x32 tiles from their analysis mode. `"space"` (one time step per chunk) and `"balanced"` (tiles sized so maps and series read alike) are `spacetimer`'s own shapes at the same chunk size. dynamical.org also has a forecast mode, which keeps all lead times of one `init_time` together. `spacetimer` does not implement it.
+`"time"` uses the 32x32 tiles from their analysis mode. `"space"` (whole maps, time fills the rest) and `"balanced"` (tiles sized so maps and series read alike) are `spacetimer`'s own shapes at the same chunk size. Forecasts follow dynamical.org's forecast mode: one `init_time` per shard and all ensemble members in one chunk (one member in `"space"`).
 
 ### `"web"`
 

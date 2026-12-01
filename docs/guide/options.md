@@ -9,7 +9,7 @@ hide:
 
 ## Sharding
 
-A shard is one stored object that holds many chunks. `chunks_per_shard` sets how many chunks a shard holds along each spatial dimension. If the shard has room left, `spacetimer` fills it along the other dimensions, such as time. For example, a `"space"` layout with 721x1440 maps puts 282 time steps in one object instead of writing one object per time step.
+A shard is one stored object that holds many chunks. `chunks_per_shard` sets how many chunks a shard holds along each spatial dimension. If the shard has room left, `spacetimer` fills it along the other dimensions, such as time. For example, a `"space"` layout with 721x1440 maps puts 68 time steps in one object instead of writing one object per time step.
 
 ```python
 spacetimer.recommend(ds, "web", chunks_per_shard=8)  # bigger shards
@@ -23,6 +23,12 @@ The last shard along a dimension can extend past the edge of the array by less t
 ## Chunk size
 
 The `"time"`, `"space"`, and `"balanced"` chunk sizes are compressed sizes. `compression_ratio` converts them to an uncompressed size. The default is `0.2`, which means the data compresses to 20% of its size. If your data only compresses to half its size, pass `0.5` and the chunks get smaller.
+
+Variables compress differently: precipitation, mostly zeros, can reach `0.08`, while wind stays near `0.25`. Pass a mapping to set it per variable; others use `0.2`:
+
+```python
+spacetimer.recommend(ds, "time", compression_ratio={"tp": 0.08, "u10": 0.25})
+```
 
 `"web"` is sized in uncompressed bytes, so the ratio does not change it.
 
