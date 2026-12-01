@@ -13,9 +13,9 @@ A use case is the access pattern you expect readers to use most. It decides how 
 
 | | Use case | Best for | Chunk size | Chunks per shard |
 | --- | --- | --- | --- | --- |
-| <img src="../../assets/sprites/icon-time.svg" alt="" height="32"> | `"time"` | Time series at a point | ~3.5 MiB compressed, 32x32 spatial tiles | 8 |
-| <img src="../../assets/sprites/icon-space.svg" alt="" height="32"> | `"space"` | Full maps at one time step | ~3.5 MiB compressed, whole maps, time fills the rest | 8 |
-| <img src="../../assets/sprites/icon-balanced.svg" alt="" height="32"> | `"balanced"` | A mix of maps and time series | ~3.5 MiB compressed, tiles sized per dataset | 8 |
+| <img src="../../assets/sprites/icon-time.svg" alt="" height="32"> | `"time"` | Time series at a point | ~3.5 MiB compressed, 32x32 spatial tiles | 4 |
+| <img src="../../assets/sprites/icon-space.svg" alt="" height="32"> | `"space"` | Full maps at one time step | ~3.5 MiB compressed, whole maps, time fills the rest | 4 |
+| <img src="../../assets/sprites/icon-balanced.svg" alt="" height="32"> | `"balanced"` | A mix of maps and time series | ~3.5 MiB compressed, tiles sized per dataset | 4 |
 | <img src="../../assets/sprites/icon-web.svg" alt="" height="32"> | `"web"` | Map tiles in a browser (e.g. [topozarr](https://github.com/carbonplan/topozarr)) | 512 KiB uncompressed | 4 |
 
 </div>

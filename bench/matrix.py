@@ -53,14 +53,16 @@ class Cell:
         return f"{self.preset}-cps{self.cps}-x{self.scale}-{self.compressor}-kb{int(self.keepbits)}"
 
 
-def screening(presets: list[UseCase]) -> list[Cell]:
-    """Each preset's default, then one axis varied at a time."""
+def screening(presets: list[UseCase], only: list[str] | None = None) -> list[Cell]:
+    """Each preset's default, then one axis varied at a time (``only``: these axes)."""
     axes = {
         "cps": [2, 4, 8, 16],
         "scale": [0.5, 2.0, 4.0],
         "compressor": ["zstd1", "lz4", "none"],
         "keepbits": [True],
     }
+    if only:
+        axes = {a: axes[a] for a in only}
     cells = []
     for p in presets:
         base = Cell(p, PRESETS[p].chunks_per_shard, 1.0, "zstd3", False)
@@ -155,11 +157,17 @@ def latencies(
     arr: zarr.Array, reps: int, rng: np.random.Generator
 ) -> dict[str, dict[str, float]]:
     nt, ny, nx = arr.shape
+
+    def one(n: int) -> slice:
+        # length-1 slice, not an int: zarrs rejects int indexes into overhanging shards
+        i = int(rng.integers(n))
+        return slice(i, i + 1)
+
     picks = {
-        "slice": lambda: (rng.integers(nt), slice(None), slice(None)),
-        "series": lambda: (slice(None), rng.integers(ny), rng.integers(nx)),
+        "slice": lambda: (one(nt), slice(None), slice(None)),
+        "series": lambda: (slice(None), one(ny), one(nx)),
         "tile": lambda: (
-            rng.integers(nt),
+            one(nt),
             slice(y := rng.integers(max(ny - TILE, 0) + 1), y + TILE),
             slice(x := rng.integers(max(nx - TILE, 0) + 1), x + TILE),
         ),
@@ -175,6 +183,26 @@ def latencies(
         p50, p95 = np.percentile(times, [50, 95])
         out[name] = {"p50_s": float(p50), "p95_s": float(p95)}
     return out
+
+
+def zarrs_latencies(store: zarr.abc.store.Store, var: str, reps: int) -> dict:
+    """Same reads through the Rust zarrs codec pipeline; it cannot read icechunk stores."""
+    # strict: an unsupported path raises instead of silently timing zarr-python again
+    conf = {
+        "codec_pipeline.path": "zarrs.ZarrsCodecPipeline",
+        "codec_pipeline.strict": True,
+    }
+    from zarrs.utils import UnsupportedVIndexingError
+
+    try:
+        with zarr.config.set(conf):
+            arr = zarr.open_array(store, path=var, mode="r")
+            return latencies(arr, reps, np.random.default_rng(0))
+    except (
+        NotImplementedError,
+        UnsupportedVIndexingError,
+    ) as e:  # keep the run going; record why
+        return {"error": f"{type(e).__name__}: {e}"}
 
 
 def run_cell(
@@ -206,6 +234,7 @@ def run_cell(
         "cell": cell.id,
         **asdict(cell),
         "var": var,
+        "zarr_version": zarr.__version__,
         "store": kind,
         "shape": list(arr.shape),
         "chunks": list(enc[var]["chunks"]),
@@ -218,6 +247,7 @@ def run_cell(
         "objects": objects,
         "ratio": nbytes / raw,
         "read": latencies(arr, reps, np.random.default_rng(0)),
+        "read_zarrs": zarrs_latencies(store, var, reps) if kind == "zarr" else None,
         "predicted": asdict(
             spacetimer.report(one, enc, compression_ratio=RATIO).costs[var]
         ),
@@ -234,6 +264,8 @@ def main() -> None:
     ap.add_argument("--steps", type=int, default=720, help="hours of GFS to load")
     ap.add_argument("--reps", type=int, default=20)
     ap.add_argument("--presets", default="time,space,balanced,web")
+    ap.add_argument("--axes", help="comma list of axes to vary, e.g. cps; default all")
+    ap.add_argument("--stores", default=",".join(STORES))
     args = ap.parse_args()
 
     if args.smoke:
@@ -247,10 +279,12 @@ def main() -> None:
     else:
         ap.error("pass --smoke or --out")
 
-    cells = screening([UseCase(p) for p in args.presets.split(",")])
-    total = len(cells) * len(ds.data_vars) * len(STORES)
+    axes = args.axes.split(",") if args.axes else None
+    cells = screening([UseCase(p) for p in args.presets.split(",")], axes)
+    stores = args.stores.split(",")
+    total = len(cells) * len(ds.data_vars) * len(stores)
     print(
-        f"{total} runs: {len(cells)} cells x {len(ds.data_vars)} vars x {len(STORES)} stores",
+        f"{total} runs: {len(cells)} cells x {len(ds.data_vars)} vars x {len(stores)} stores",
         file=sys.stderr,
     )
     results, lines = obstore_at(out), []
@@ -259,7 +293,7 @@ def main() -> None:
     n = 0
     for cell in cells:
         for var in map(str, ds.data_vars):
-            for kind in STORES:
+            for kind in stores:
                 n += 1
                 t0 = time.perf_counter()
                 rec = run_cell(

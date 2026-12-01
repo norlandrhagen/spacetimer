@@ -94,12 +94,14 @@ class Preset:
 
 
 PRESETS: dict[UseCase, Preset] = {
-    # dynamical.org reformatters, analysis mode: ~3.5 MiB compressed, 32x32 tiles
-    UseCase.TIME: Preset(int(3.5 * MiB), SizeBasis.COMPRESSED, 32, 8),
+    # dynamical.org reformatters, analysis mode: ~3.5 MiB compressed, 32x32 tiles.
+    # 4 chunks per shard, not dynamical's 8: zarr-python reads a fully touched shard
+    # in one GET, so a map read over 6 big shards ran 2.5x slower on S3 than over 15
+    UseCase.TIME: Preset(int(3.5 * MiB), SizeBasis.COMPRESSED, 32, 4),
     # same byte target: the largest map tile that fits, time takes the rest
-    UseCase.SPACE: Preset(int(3.5 * MiB), SizeBasis.COMPRESSED, "full", 8),
+    UseCase.SPACE: Preset(int(3.5 * MiB), SizeBasis.COMPRESSED, "full", 4),
     # same byte target; tile edge picked per variable, at least the time preset's 32
-    UseCase.BALANCED: Preset(int(3.5 * MiB), SizeBasis.COMPRESSED, "auto", 8),
+    UseCase.BALANCED: Preset(int(3.5 * MiB), SizeBasis.COMPRESSED, "auto", 4),
     # topozarr: 512 KiB raw tiles, 4x4 chunks per shard
     UseCase.WEB: Preset(512 * 1024, SizeBasis.RAW, None, 4),
 }

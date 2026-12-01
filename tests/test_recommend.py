@@ -93,11 +93,12 @@ def test_layout_invariants(spec, use_case, cps, raw, ratio):
 def test_era5_time_lands_in_dynamical_band():
     enc = recommend(data=[ERA5], use_case=UseCase.TIME)
     assert enc["t2m"]["chunks"] == (4480, 32, 32)
-    assert enc["t2m"]["shards"] == (4480, 256, 256)
+    assert enc["t2m"]["shards"] == (4480, 128, 128)
     r = report([ERA5], enc)
     c = r.costs["t2m"]
     assert 2.5 <= c.chunk_mib <= 6
-    assert c.shard_mib is not None and 100 <= c.shard_mib <= 600
+    # 4x4 chunks per shard, below dynamical's 100-600 MiB: see PRESETS
+    assert c.shard_mib == pytest.approx(56)
     # the price of fast series: one map reads ~3.5 GiB, one series ~60 MiB
     assert c.slice_chunks == 1035 and c.slice_mib == pytest.approx(1035 * 3.5)
     assert c.series_chunks == 17 and c.series_mib == pytest.approx(17 * 3.5)
@@ -120,7 +121,7 @@ def test_repr_html_cubes() -> None:
     ] + [VarSpec("flat", ("lat", "lon"), (721, 1440), "float32")]
     out = report(specs, recommend(specs, "time"))._repr_html_()
     assert out.count("<svg") == 3  # one collapsible row per variable
-    assert "<td>33.9 GiB</td>" in out and "<td>1 x 8 x 8 = 64</td>" in out
+    assert "<td>33.9 GiB</td>" in out and "<td>1 x 4 x 4 = 16</td>" in out
     # 100,000 chunks along every axis still draws a bounded number of lines
     svg = ElementTree.fromstring(
         cube_svg(("t", "y", "x"), (100_000,) * 3, (1,) * 3, (10,) * 3)
@@ -161,7 +162,7 @@ def test_web_matches_topozarr(shape, dims, chunks, shards):
 def test_space_packs_time_into_shards():
     enc = recommend(data=[ERA5], use_case="space")["t2m"]  # plain str works
     assert enc["chunks"] == (4, 721, 1440)  # ~3.2 MiB: time fills what one map leaves
-    assert enc["shards"] == (280, 721, 1440)
+    assert enc["shards"] == (68, 721, 1440)
 
 
 def test_space_fills_small_maps_with_time():

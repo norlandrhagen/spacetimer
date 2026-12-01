@@ -9,7 +9,7 @@ hide:
 
 ## Sharding
 
-A shard is one stored object that holds many chunks. `chunks_per_shard` sets how many chunks a shard holds along each spatial dimension. If the shard has room left, `spacetimer` fills it along the other dimensions, such as time. For example, a `"space"` layout with 721x1440 maps puts 280 time steps in one object instead of writing one object per time step.
+A shard is one stored object that holds many chunks. `chunks_per_shard` sets how many chunks a shard holds along each spatial dimension. If the shard has room left, `spacetimer` fills it along the other dimensions, such as time. For example, a `"space"` layout with 721x1440 maps puts 68 time steps in one object instead of writing one object per time step.
 
 ```python
 spacetimer.recommend(ds, "web", chunks_per_shard=8)  # bigger shards
