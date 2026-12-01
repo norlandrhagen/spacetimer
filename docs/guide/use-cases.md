@@ -30,4 +30,4 @@ A long time chunk also costs on append: each new step rewrites the shard holding
 
 ## Forecasts
 
-A variable with a `lead_time`, `step`, or `forecast_period` dim is laid out as a forecast, following dynamical.org: one `init_time` per chunk and per shard, so a new run writes new shards and never rewrites old ones. The time series is read along lead time. Ensemble dims (`ensemble_member`, `member`, `member_id`, `realization`, `number`) are kept whole in each chunk, except in `"web"`, where a tile holds one member.
+A variable with a `lead_time`, `step`, or `forecast_period` dim is laid out as a forecast, following dynamical.org: one `init_time` per chunk and per shard, so a new run writes new shards and never rewrites old ones. The time series is read along lead time. Ensemble dims (`ensemble_member`, `member`, `member_id`, `realization`, `number`) are kept whole in each forecast chunk for `"time"` and `"balanced"`, so one read serves the ensemble. In `"space"` and `"web"`, a chunk holds one member, since map readers usually want one member or a mean. Without a lead dim, such as CMIP `member_id`, a member is laid out like any other dim.

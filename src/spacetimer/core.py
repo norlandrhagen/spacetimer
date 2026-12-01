@@ -96,7 +96,7 @@ class Preset:
 PRESETS: dict[UseCase, Preset] = {
     # dynamical.org reformatters, analysis mode: ~3.5 MiB compressed, 32x32 tiles.
     # 4 chunks per shard, not dynamical's 8: zarr-python reads a fully touched shard
-    # in one GET, so a map read over 6 big shards ran 2.5x slower on S3 than over 15
+    # in one GET, so on S3 a map read over 6 big shards took 2.4 s, over 15 0.9 s
     UseCase.TIME: Preset(int(3.5 * MiB), SizeBasis.COMPRESSED, 32, 4),
     # same byte target: the largest map tile that fits, time takes the rest
     UseCase.SPACE: Preset(int(3.5 * MiB), SizeBasis.COMPRESSED, "full", 4),
@@ -189,7 +189,6 @@ def recommend(
     """
     use_case = UseCase(use_case)
     preset = PRESETS[use_case]
-    _check_ratio(compression_ratio)
     if not sharding and chunks_per_shard is not None:
         raise ValueError("chunks_per_shard has no effect with sharding=False")
     if chunks_per_shard is not None and chunks_per_shard < 1:
@@ -200,7 +199,9 @@ def recommend(
     steps = _time_steps(data)
     encoding: dict[str, Encoding] = {}
     skipped: list[str] = []
-    for spec in _specs(data):
+    all_specs = _specs(data)
+    _check_ratio(compression_ratio, [s.name for s in all_specs])
+    for spec in all_specs:
         spatial = [i for i, d in enumerate(spec.dims) if d in spatial_dims]
         if not spatial:
             skipped.append(spec.name)
@@ -356,9 +357,9 @@ def report(
     reports the layout already stored in a ``zarr.Group``, or in a Dataset
     opened from Zarr.
     """
-    _check_ratio(compression_ratio)
     spatial_dims, cf_time = _roles(data, spatial_dims)
     all_specs = _specs(data)
+    _check_ratio(compression_ratio, [s.name for s in all_specs])
     if encoding is None:
         encoding = _stored_encoding(data, [s.name for s in all_specs])
     out: dict[str, Costs] = {}
@@ -428,10 +429,15 @@ def _stored_encoding(data: Data, names: list[str]) -> dict[str, dict[str, Any]]:
     raise TypeError("encoding=None needs a zarr.Group or a Dataset opened from Zarr")
 
 
-def _check_ratio(ratio: float | Mapping[str, float]) -> None:
+def _check_ratio(ratio: float | Mapping[str, float], names: list[str]) -> None:
     for r in ratio.values() if isinstance(ratio, Mapping) else [ratio]:
         if not 0 < r <= 1:
             raise ValueError(f"compression_ratio must be in (0, 1], got {r}")
+    if isinstance(ratio, Mapping) and (missing := sorted(set(ratio) - set(names))):
+        warnings.warn(
+            f"compression_ratio names {missing}, not found in data",
+            skip_file_prefixes=_PKG,
+        )
 
 
 def _ratio(ratio: float | Mapping[str, float], name: str) -> float:
@@ -621,14 +627,16 @@ def _layout(
     other = [i for i in range(ndim) if i not in spatial]
     chunks = [1] * ndim
     budget = max(1, raw_chunk_bytes // spec.dtype.itemsize)  # elements per chunk
-    for i in other:  # all members in one chunk, so one read serves the ensemble
-        # web tiles hold one member, as they hold one time step
-        if spec.dims[i] in ENSEMBLE_DIMS and preset.spatial_edge is not None:
-            chunks[i] = min(spec.shape[i], budget)
-            budget = max(1, budget // chunks[i])
-    # forecast: init_time and the like stay 1 per shard, so a new run writes new shards
     growable = other
     if t is not None and spec.dims[t] in LEAD_DIMS:
+        # forecast: all members in one chunk, so one read serves the ensemble;
+        # map reads (space, web) usually want one member, so their chunks hold one
+        whole = preset.basis is not SizeBasis.RAW and preset.spatial_edge != "full"
+        for i in other:
+            if spec.dims[i] in ENSEMBLE_DIMS and whole:
+                chunks[i] = min(spec.shape[i], budget)
+                budget = max(1, budget // chunks[i])
+        # init_time and the like stay 1 per shard, so a new run writes new shards
         growable = [i for i in other if i == t or spec.dims[i] in ENSEMBLE_DIMS]
 
     edge = preset.spatial_edge

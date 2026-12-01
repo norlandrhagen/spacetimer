@@ -187,7 +187,8 @@ def test_forecast_follows_dynamical(use_case):
     chunks, shards = enc["chunks"], enc["shards"]
     # one init_time per chunk and shard, so a new run never rewrites old shards
     assert chunks[0] == shards[0] == 1
-    assert chunks[1] == 31  # all members together
+    # all members together, except space, where a map holds one member
+    assert chunks[1] == (1 if use_case == "space" else 31)
     c = report([GEFS], {"t2m": enc}).costs["t2m"]
     assert c.series_chunks == math.ceil(181 / chunks[2])  # series runs along lead_time
     assert 2.5 <= c.chunk_mib <= 3.5
@@ -197,6 +198,27 @@ def test_forecast_follows_dynamical(use_case):
 
 def test_forecast_web_tiles_hold_one_member():
     assert recommend([GEFS], "web")["t2m"]["chunks"] == (1, 1, 1, 361, 360)
+
+
+def test_ensemble_without_lead_keeps_maps_whole():
+    spec = VarSpec(
+        "tas", ("member_id", "time", "lat", "lon"), (50, 1980, 721, 1440), "f4"
+    )
+    chunks = recommend([spec], "space")["tas"]["chunks"]
+    assert chunks[0] == 1 and chunks[2:] == (721, 1440)
+
+
+def test_forecast_time_dim_override():
+    # time_dim="init_time" opts out of the forecast layout: init_time grows
+    enc = recommend([GEFS], "time", time_dim="init_time")["t2m"]
+    assert enc["chunks"][0] > 1
+
+
+def test_compression_ratio_unknown_name_warns():
+    with pytest.warns(UserWarning, match="T2M"):
+        recommend([ERA5], "time", compression_ratio={"T2M": 0.05})
+    with pytest.warns(UserWarning, match="T2M"):
+        report([ERA5], recommend([ERA5], "time"), compression_ratio={"T2M": 0.05})
 
 
 def test_compression_ratio_per_variable():
