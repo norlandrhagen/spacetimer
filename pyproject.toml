@@ -1,6 +1,6 @@
 [project]
 name = "spacetimer"
-version = "0.1.0"
+version = "0.2.0"
 description = "Chunk, shard, and codec recommendations for Zarr, by use case"
 readme = "README.md"
 license = "MIT"
