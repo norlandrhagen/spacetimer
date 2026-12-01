@@ -29,9 +29,9 @@ Chunk, shard, and codec recommendations for Zarr
     ```
 
     ```text
-    | var | chunks      | shards       | objects | slice chunks | series chunks |
-    | --- | ----------- | ------------ | ------- | ------------ | ------------- |
-    | t2m | 1x721x1440  | 282x721x1440 | 259     | 1            | 73,000        |
+    | var | chunks     | shards       | objects | slice chunks | series chunks |
+    | --- | ---------- | ------------ | ------- | ------------ | ------------- |
+    | t2m | 4x721x1440 | 280x721x1440 | 261     | 1            | 18,250        |
     ```
 
 === "Time"

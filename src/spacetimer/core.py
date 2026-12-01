@@ -28,6 +28,12 @@ YEAR_RULE = (
     "cb7d15bfe5dfba501ed383041d141444d6ee7009/src/scripts/chunk_shard_size.py#L330-L339"
 )
 SPATIAL_DIMS = frozenset({"x", "y", "lat", "lon", "latitude", "longitude"})
+# forecasts follow dynamical: one init_time per chunk, all members together, series along lead
+LEAD_DIMS = frozenset({"lead_time", "step", "forecast_period"})
+ENSEMBLE_DIMS = frozenset(
+    {"ensemble_member", "member", "member_id", "realization", "number"}
+)
+DEFAULT_RATIO = 0.2
 # CF coordinate metadata that marks a coordinate's dims as spatial
 CF_SPATIAL_NAMES = frozenset(
     {
@@ -78,10 +84,11 @@ class Preset:
     chunk_bytes: int
     """Target chunk size, measured as ``basis`` says."""
     basis: SizeBasis
-    spatial_edge: int | Literal["auto"] | None
+    spatial_edge: int | Literal["auto", "full"] | None
     """Spatial tile edge; time takes the rest of the budget. ``"auto"``: the edge
-    where one map and one time series read the same number of chunks. ``None``:
-    one time step per chunk."""
+    where one map and one time series read the same number of chunks. ``"full"``:
+    the largest map tile that fits, time takes what is left. ``None``: one time
+    step per chunk."""
     chunks_per_shard: int
     """Default chunks per shard along each spatial dim."""
 
@@ -89,8 +96,8 @@ class Preset:
 PRESETS: dict[UseCase, Preset] = {
     # dynamical.org reformatters, analysis mode: ~3.5 MiB compressed, 32x32 tiles
     UseCase.TIME: Preset(int(3.5 * MiB), SizeBasis.COMPRESSED, 32, 8),
-    # same byte target, spent on one time step of the largest tile that fits
-    UseCase.SPACE: Preset(int(3.5 * MiB), SizeBasis.COMPRESSED, None, 8),
+    # same byte target: the largest map tile that fits, time takes the rest
+    UseCase.SPACE: Preset(int(3.5 * MiB), SizeBasis.COMPRESSED, "full", 8),
     # same byte target; tile edge picked per variable, at least the time preset's 32
     UseCase.BALANCED: Preset(int(3.5 * MiB), SizeBasis.COMPRESSED, "auto", 8),
     # topozarr: 512 KiB raw tiles, 4x4 chunks per shard
@@ -162,7 +169,7 @@ def recommend(
     *,
     chunks_per_shard: int | None = None,
     sharding: bool = True,
-    compression_ratio: float = 0.2,
+    compression_ratio: float | Mapping[str, float] = DEFAULT_RATIO,
     raw_chunk_bytes: int | None = None,
     spatial_dims: Collection[str] = SPATIAL_DIMS,
     time_dim: str | None = None,
@@ -175,7 +182,8 @@ def recommend(
     uncompressed size. Chunks never exceed the current shape, so for a dataset
     you will append to, pass ``VarSpec``s with the final shape. ``compressors``
     replaces the default codec and does not change chunk sizes; pass a matching
-    ``compression_ratio`` if yours compresses differently.
+    ``compression_ratio`` if yours compresses differently; a ``{var: ratio}``
+    mapping sets it per variable, and others use 0.2.
     """
     use_case = UseCase(use_case)
     preset = PRESETS[use_case]
@@ -185,12 +193,6 @@ def recommend(
     if chunks_per_shard is not None and chunks_per_shard < 1:
         raise ValueError(f"chunks_per_shard must be >= 1, got {chunks_per_shard}")
     cps = (chunks_per_shard or preset.chunks_per_shard) if sharding else None
-    if raw_chunk_bytes is None:
-        raw_chunk_bytes = (
-            preset.chunk_bytes
-            if preset.basis is SizeBasis.RAW
-            else int(preset.chunk_bytes / compression_ratio)
-        )
 
     spatial_dims, cf_time = _roles(data, spatial_dims)
     steps = _time_steps(data)
@@ -203,7 +205,7 @@ def recommend(
             continue
         t = _time_axis(spec, spatial, time_dim, cf_time)
         if (
-            preset.spatial_edge is not None
+            preset.spatial_edge not in (None, "full")
             and t is None
             and len(spatial) < len(spec.dims)
         ):
@@ -221,7 +223,13 @@ def recommend(
                 f"to keep a shard at or under {MAX_INNER_CHUNKS} chunks",
                 skip_file_prefixes=_PKG,
             )
-        chunks, shards = _layout(spec, preset, raw_chunk_bytes, cps, spatial, t)
+        if (target := raw_chunk_bytes) is None:
+            target = (
+                preset.chunk_bytes
+                if preset.basis is SizeBasis.RAW
+                else int(preset.chunk_bytes / _ratio(compression_ratio, spec.name))
+            )
+        chunks, shards = _layout(spec, preset, target, cps, spatial, t)
         if (
             t is not None
             and (step := steps.get(spec.dims[t])) is not None
@@ -270,7 +278,7 @@ class Report:
 
     costs: dict[str, Costs]
     encoding: Mapping[str, Mapping[str, Any]]
-    compression_ratio: float
+    compression_ratio: float | Mapping[str, float]
     specs: Mapping[str, VarSpec]
 
     def _rows(self) -> list[tuple[str, ...]]:
@@ -323,7 +331,7 @@ class Report:
                 self.specs[name],
                 self.encoding[name],
                 c,
-                ratio=self.compression_ratio,
+                ratio=_ratio(self.compression_ratio, name),
                 opened=i == 0,
             )
             for i, (name, c) in enumerate(self.costs.items())
@@ -335,7 +343,7 @@ def report(
     data: Data,
     encoding: Mapping[str, Mapping[str, Any]] | None = None,
     *,
-    compression_ratio: float = 0.2,
+    compression_ratio: float | Mapping[str, float] = DEFAULT_RATIO,
     spatial_dims: Collection[str] = SPATIAL_DIMS,
     time_dim: str | None = None,
 ) -> Report:
@@ -377,7 +385,12 @@ def report(
         spatial = [i for i, d in enumerate(spec.dims) if d in spatial_dims]
         t = _time_axis(spec, spatial, time_dim, cf_time)
         out[spec.name] = _costs(
-            spec, enc["chunks"], enc.get("shards"), spatial, t, compression_ratio
+            spec,
+            enc["chunks"],
+            enc.get("shards"),
+            spatial,
+            t,
+            _ratio(compression_ratio, spec.name),
         )
         specs[spec.name] = spec
     if missing := sorted(set(encoding) - set(out)):
@@ -413,9 +426,14 @@ def _stored_encoding(data: Data, names: list[str]) -> dict[str, dict[str, Any]]:
     raise TypeError("encoding=None needs a zarr.Group or a Dataset opened from Zarr")
 
 
-def _check_ratio(ratio: float) -> None:
-    if not 0 < ratio <= 1:
-        raise ValueError(f"compression_ratio must be in (0, 1], got {ratio}")
+def _check_ratio(ratio: float | Mapping[str, float]) -> None:
+    for r in ratio.values() if isinstance(ratio, Mapping) else [ratio]:
+        if not 0 < r <= 1:
+            raise ValueError(f"compression_ratio must be in (0, 1], got {r}")
+
+
+def _ratio(ratio: float | Mapping[str, float], name: str) -> float:
+    return ratio.get(name, DEFAULT_RATIO) if isinstance(ratio, Mapping) else ratio
 
 
 def _specs(obj: Data) -> list[VarSpec]:
@@ -533,9 +551,11 @@ def _time_axis(
     if time_dim is not None:
         return spec.dims.index(time_dim) if time_dim in spec.dims else None
     other = [i for i in range(len(spec.dims)) if i not in spatial]
-    # CF metadata first, then names; forecast (init_time x lead_time) takes init_time
+    # forecasts read series along lead time; then CF metadata, then names
+    lead = [i for i in other if spec.dims[i] in LEAD_DIMS]
     by_cf = [i for i in other if spec.dims[i] in cf_time]
-    return next(iter(by_cf + [i for i in other if "time" in spec.dims[i]]), None)
+    by_name = [i for i in other if "time" in spec.dims[i]]
+    return next(iter(lead + by_cf + by_name), None)
 
 
 def _iroot(x: int, n: int) -> int:
@@ -599,6 +619,15 @@ def _layout(
     other = [i for i in range(ndim) if i not in spatial]
     chunks = [1] * ndim
     budget = max(1, raw_chunk_bytes // spec.dtype.itemsize)  # elements per chunk
+    for i in other:  # all members in one chunk, so one read serves the ensemble
+        # web tiles hold one member, as they hold one time step
+        if spec.dims[i] in ENSEMBLE_DIMS and preset.spatial_edge is not None:
+            chunks[i] = min(spec.shape[i], budget)
+            budget = max(1, budget // chunks[i])
+    # forecast: init_time and the like stay 1 per shard, so a new run writes new shards
+    growable = other
+    if t is not None and spec.dims[t] in LEAD_DIMS:
+        growable = [i for i in other if i == t or spec.dims[i] in ENSEMBLE_DIMS]
 
     edge = preset.spatial_edge
     if edge == "auto" and t is not None:
@@ -612,6 +641,9 @@ def _layout(
         budget = max(budget // chunks[t], min(budget, fixed))
     for i, c in _fill_spatial(spec.shape, spatial, budget).items():
         chunks[i] = c
+    if edge == "full" and t is not None:  # maps first, time fills what is left
+        tile = math.prod(chunks[i] for i in spatial)
+        chunks[t] = min(spec.shape[t], max(1, budget // tile))
 
     if chunks_per_shard is None:
         return tuple(chunks), None
@@ -626,7 +658,7 @@ def _layout(
         target = raw_chunk_bytes * k ** len(spatial) // spec.dtype.itemsize
         inner = math.prod(s // c for s, c in zip(shards, chunks))
         headroom = min(target // math.prod(shards), MAX_INNER_CHUNKS // inner)
-        for i in reversed(other):
+        for i in reversed(growable):
             if headroom <= 1:
                 break
             mult = min(headroom, -(-spec.shape[i] // chunks[i]))
@@ -679,7 +711,7 @@ class SpacetimerAccessor:
         *,
         chunks_per_shard: int | None = None,
         sharding: bool = True,
-        compression_ratio: float = 0.2,
+        compression_ratio: float | Mapping[str, float] = DEFAULT_RATIO,
         raw_chunk_bytes: int | None = None,
         spatial_dims: Collection[str] = SPATIAL_DIMS,
         time_dim: str | None = None,
@@ -710,7 +742,7 @@ class SpacetimerAccessor:
         self,
         encoding: Mapping[str, Mapping[str, Any]] | None = None,
         *,
-        compression_ratio: float = 0.2,
+        compression_ratio: float | Mapping[str, float] = DEFAULT_RATIO,
         spatial_dims: Collection[str] = SPATIAL_DIMS,
         time_dim: str | None = None,
     ) -> Report:

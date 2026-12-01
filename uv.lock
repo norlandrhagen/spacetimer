@@ -2710,7 +2710,7 @@ docs = [
 requires-dist = [
     { name = "numpy" },
     { name = "xarray", specifier = ">=2025.9.0" },
-    { name = "zarr", specifier = ">=3.2.1" },
+    { name = "zarr", specifier = ">=3.3" },
 ]
 
 [package.metadata.requires-dev]

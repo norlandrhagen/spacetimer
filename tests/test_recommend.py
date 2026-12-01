@@ -160,8 +160,56 @@ def test_web_matches_topozarr(shape, dims, chunks, shards):
 
 def test_space_packs_time_into_shards():
     enc = recommend(data=[ERA5], use_case="space")["t2m"]  # plain str works
-    assert enc["chunks"] == (1, 721, 1440)
-    assert enc["shards"] == (282, 721, 1440)
+    assert enc["chunks"] == (4, 721, 1440)  # ~3.2 MiB: time fills what one map leaves
+    assert enc["shards"] == (280, 721, 1440)
+
+
+def test_space_fills_small_maps_with_time():
+    spec = VarSpec("v", ("time", "y", "x"), (15000, 200, 300), "f4")
+    enc = recommend([spec], "space")["v"]
+    assert enc["chunks"] == (76, 200, 300)
+    c = report([spec], {"v": enc}).costs["v"]
+    assert c.slice_chunks == 1 and 2.5 <= c.chunk_mib <= 3.5
+
+
+GEFS = VarSpec(
+    "t2m",
+    ("init_time", "ensemble_member", "lead_time", "latitude", "longitude"),
+    (2000, 31, 181, 721, 1440),
+    "f4",
+)
+
+
+@pytest.mark.parametrize("use_case", ["time", "space", "balanced"])
+def test_forecast_follows_dynamical(use_case):
+    enc = recommend([GEFS], use_case)["t2m"]
+    chunks, shards = enc["chunks"], enc["shards"]
+    # one init_time per chunk and shard, so a new run never rewrites old shards
+    assert chunks[0] == shards[0] == 1
+    assert chunks[1] == 31  # all members together
+    c = report([GEFS], {"t2m": enc}).costs["t2m"]
+    assert c.series_chunks == math.ceil(181 / chunks[2])  # series runs along lead_time
+    assert 2.5 <= c.chunk_mib <= 3.5
+    if use_case == "time":
+        assert chunks[2] >= 32
+
+
+def test_forecast_web_tiles_hold_one_member():
+    assert recommend([GEFS], "web")["t2m"]["chunks"] == (1, 1, 1, 361, 360)
+
+
+def test_compression_ratio_per_variable():
+    specs = [VarSpec(n, ERA5.dims, ERA5.shape, ERA5.dtype) for n in ("tp", "t2m")]
+    ratio = {"tp": 0.08}
+    enc = recommend(specs, "time", compression_ratio=ratio)
+    r = report(specs, enc, compression_ratio=ratio)
+    # each lands near 3.5 MiB at its own ratio; t2m falls back to 0.2
+    assert r.costs["tp"].chunk_mib == pytest.approx(3.5, rel=0.1)
+    assert r.costs["t2m"].chunk_mib == pytest.approx(3.5, rel=0.1)
+    assert enc["tp"]["chunks"][0] > enc["t2m"]["chunks"][0]
+    assert "compression_ratio=0.08" in r._repr_html_()
+    with pytest.raises(ValueError, match="compression_ratio"):
+        recommend(specs, "time", compression_ratio={"tp": 0})
 
 
 def test_balanced_sits_between_time_and_space():

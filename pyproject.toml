@@ -12,7 +12,7 @@ requires-python = ">=3.12"
 dependencies = [
     "numpy",
     "xarray>=2025.9.0",
-    "zarr>=3.2.1",
+    "zarr>=3.3",
 ]
 
 [project.urls]
